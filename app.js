@@ -142,7 +142,7 @@ const readingCard = (b) => `
 async function viewHome() {
   chrome({ title: 'På nattbordet', tab: 'home' });
   const books = (await db.all('books'))
-    .filter((b) => !b.finishedAt)
+    .filter((b) => !b.finishedAt && !b.abandoned)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   app.innerHTML = `${
     books.length
@@ -155,8 +155,8 @@ async function viewHome() {
 async function viewShelf() {
   chrome({ title: 'Bokhylle', tab: 'shelf' });
   const books = (await db.all('books'))
-    .filter((b) => b.finishedAt)
-    .sort((a, b) => b.finishedAt.localeCompare(a.finishedAt));
+    .filter((b) => b.finishedAt || b.abandoned)
+    .sort((a, b) => (b.finishedAt || b.startedAt).localeCompare(a.finishedAt || a.startedAt));
   if (!books.length) {
     app.innerHTML = emptyState('Bokhyllen er tom', 'Bøker du er ferdig med havner her.');
     return;
@@ -164,7 +164,7 @@ async function viewShelf() {
   let html = '';
   let year = null;
   for (const b of books) {
-    const y = new Date(b.finishedAt).getFullYear();
+    const y = new Date(b.finishedAt || b.startedAt).getFullYear();
     if (y !== year) {
       year = y;
       html += `${year === y && html ? '</div>' : ''}<div class="yearhead">${y}</div><div class="list">`;
@@ -172,7 +172,11 @@ async function viewShelf() {
     const p = perDay(b);
     html += `<a class="card book" href="#/book/${b.id}">${cover(b)}
       <div class="info"><div class="t">${esc(b.title)}</div><div class="muted">${esc(b.author)}</div>
-      <div class="muted small">${readDays(b)} ${readDays(b) === 1 ? 'dag' : 'dager'}${p ? ` · ${num(p)} sider/dag` : ''}</div></div>
+      <div class="muted small">${
+        b.finishedAt
+          ? `${readDays(b)} ${readDays(b) === 1 ? 'dag' : 'dager'}${p ? ` · ${num(p)} sider/dag` : ''}`
+          : `Avbrutt · side ${b.pagesRead ?? '?'}${b.pages ? ` av ${b.pages}` : ''}`
+      }</div></div>
       <div class="badge">${b.rating ?? '–'}</div></a>`;
   }
   app.innerHTML = html + '</div>';
@@ -377,7 +381,9 @@ async function viewBook(id) {
   const book = await db.get('books', id);
   if (!book) return (location.hash = '#/');
   const done = !!book.finishedAt;
-  chrome({ title: done ? 'Bokhylle' : 'På nattbordet', back: done ? '#/shelf' : '#/' });
+  const stopped = !done && !!book.abandoned;
+  const shelved = done || stopped;
+  chrome({ title: shelved ? 'Bokhylle' : 'På nattbordet', back: shelved ? '#/shelf' : '#/' });
   const quotes = (await db.quotesFor(id)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const days = readDays(book);
   const p = perDay(book);
@@ -388,7 +394,7 @@ async function viewBook(id) {
     translated ? ['Original tittel', book.originalTitle] : null,
     translated ? ['Originalspråk', book.originalLanguage] : null,
     ['Sider', book.pages],
-    ['Fått', book.source],
+    ['Fått', [book.source, book.sourceNote].filter(Boolean).join(' ')],
     ['Startet', fmtDate(book.startedAt)],
     done ? ['Ferdig', fmtDateTime(book.finishedAt)] : null,
   ].filter((f) => f && f[1]);
@@ -396,10 +402,13 @@ async function viewBook(id) {
   app.innerHTML = `
     <div class="hero">${cover(book, 'big')}
       <div><h1>${esc(book.title)}</h1><p class="muted">${esc(book.author)}</p>
-      ${done ? `<div class="badge" style="width:64px;height:64px;font-size:1.5rem">${book.rating}<small style="font-size:.6rem;margin-top:8px">/10</small></div>` : ''}</div>
+      ${done && book.rating ? `<div class="badge" style="width:64px;height:64px;font-size:1.5rem">${book.rating}<small style="font-size:.6rem;margin-top:8px">/10</small></div>` : ''}</div>
     </div>
     ${
-      done
+      stopped
+        ? `<div class="notice">Avbrutt etter ${book.pagesRead ?? '?'}${book.pages ? ` av ${book.pages}` : ''} sider.</div>
+           ${book.thoughts ? `<h2>Mine tanker</h2><p class="thoughts">${esc(book.thoughts)}</p>` : ''}`
+        : done
         ? `<div class="stats">
             <div class="stat"><b>${days}</b><span>${days === 1 ? 'dag' : 'dager'}</span></div>
             <div class="stat"><b>${p ? num(p) : '–'}</b><span>sider per dag</span></div>
@@ -416,10 +425,10 @@ async function viewBook(id) {
         ? `<div class="list">${quotes.map(quoteCard).join('')}</div>`
         : '<p class="muted">Ingen sitater ennå.</p>'
     }
-    ${done ? `<div class="stack" style="margin-top:14px"><a class="ghost" href="#/quote/${id}">Legg til sitat</a></div>` : ''}
+    ${shelved ? `<div class="stack" style="margin-top:14px"><a class="ghost" href="#/quote/${id}">Legg til sitat</a></div>` : ''}
     <a class="link" href="#/edit/${id}" style="display:block;text-align:center;margin-top:20px">Rediger opplysninger</a>`;
 
-  if (!done) $('#finish').onclick = () => finishDialog(book);
+  if (!shelved) $('#finish').onclick = () => finishDialog(book);
   app.querySelectorAll('[data-delq]').forEach(
     (btn) =>
       (btn.onclick = async () => {
@@ -750,7 +759,9 @@ async function viewInsights() {
   const isTranslated = (b) =>
     b.originalLanguage && b.originalLanguage.toLowerCase() !== (b.language || '').toLowerCase();
   const translated = books.filter(isTranslated);
-  const authors = count(books, (b) => b.author).slice(0, 5);
+  const authors = count(books, (b) => b.author)
+    .filter(([, n]) => n > 1)
+    .slice(0, 5);
   const top = [...rated].sort((a, b) => b.rating - a.rating || b.finishedAt.localeCompare(a.finishedAt)).slice(0, 3);
   const fastest = [...withPages].sort((a, b) => perDay(b) - perDay(a))[0];
   const longest = [...withPages].sort((a, b) => b.pages - a.pages)[0];
@@ -803,7 +814,7 @@ async function exportCsv() {
   const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const rows = books.map((b) =>
     [
-      b.title, b.author, b.language, b.originalTitle, b.originalLanguage, b.year, b.pages, b.source,
+      b.title, b.author, b.language, b.originalTitle, b.originalLanguage, b.year, b.pages, [b.source, b.sourceNote].filter(Boolean).join(' '),
       localDate(b.startedAt), b.finishedAt ? localDate(b.finishedAt) : '',
       b.finishedAt ? readDays(b) : '', b.finishedAt ? num(perDay(b) ?? '') : '',
       b.rating ?? '', b.thoughts,
