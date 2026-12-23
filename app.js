@@ -48,7 +48,7 @@ const svg = (p) =>
 
 const TABS = [
   ['home', '#/', 'Nattbord', P.home],
-  ['shelf', '#/shelf', 'Bokhylle', P.shelf],
+  ['shelf', '#/shelf', 'Bøker lest', P.shelf],
   ['wishes', '#/wishes', 'Ønsker', P.wish],
   ['insights', '#/insights', 'Innsikt', P.chart],
 ];
@@ -110,6 +110,7 @@ const routes = [
 
 async function route() {
   const path = location.hash.slice(1) || '/';
+  onResize = null;
   for (const [re, fn] of routes) {
     const m = path.match(re);
     if (m) {
@@ -151,35 +152,122 @@ async function viewHome() {
   }<a class="fab" href="#/new">${svg(P.plus)} Ny bok</a>`;
 }
 
-/* ---------- Bokhylle ---------- */
+/* ---------- Bøker lest: bokhylle og omslag ---------- */
+let onResize = null;
+window.addEventListener('resize', () => onResize && onResize());
+
+const hash32 = (s) => {
+  let h = 2166136261;
+  for (const c of String(s)) {
+    h ^= c.charCodeAt(0);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+};
+const spineColors = new Map(); // bok-id -> { bg, fg }
+const fallbackColor = (id) => ({ bg: `hsl(${hash32(id) % 360} 35% 38%)`, fg: '#fff' });
+const spineW = (b) => Math.round(Math.min(46, Math.max(20, 14 + (b.pages || 220) / 10)));
+const spineH = (b) => 132 + (hash32(b.id + 'h') % 5) * 9;
+
+/** Finner en farge fra omslaget til ryggen (gjennomsnitt, vektet mot sterke farger). */
+function coverColor(b) {
+  return new Promise((resolve) => {
+    if (!b.cover) return resolve(null);
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = 12;
+      c.height = 18;
+      const x = c.getContext('2d');
+      x.drawImage(img, 0, 0, 12, 18);
+      const d = x.getImageData(0, 0, 12, 18).data;
+      let r = 0, g = 0, bl = 0, ws = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const w = 0.15 + (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2])) / 255;
+        r += d[i] * w;
+        g += d[i + 1] * w;
+        bl += d[i + 2] * w;
+        ws += w;
+      }
+      const lum = (0.299 * r + 0.587 * g + 0.114 * bl) / ws;
+      resolve({ bg: `rgb(${Math.round(r / ws)},${Math.round(g / ws)},${Math.round(bl / ws)})`, fg: lum > 150 ? '#2a2622' : '#fff' });
+    };
+    img.onerror = () => resolve(null);
+    img.src = b.cover;
+  });
+}
+
+const spineHtml = (b) => {
+  const c = spineColors.get(b.id) || fallbackColor(b.id);
+  return `<a class="spine" href="#/book/${b.id}" data-id="${b.id}" title="${esc(b.title)}" style="width:${spineW(b)}px;height:${spineH(b)}px;background:${c.bg};color:${c.fg}"><span>${esc(b.title)}</span></a>`;
+};
+
+function packRows(books, width) {
+  const rows = [[]];
+  let used = 0;
+  for (const b of books) {
+    const w = spineW(b) + 2;
+    if (used + w > width && rows[rows.length - 1].length) {
+      rows.push([]);
+      used = 0;
+    }
+    rows[rows.length - 1].push(b);
+    used += w;
+  }
+  while (rows.length < 3) rows.push([]);
+  return rows;
+}
+
+function drawShelf(books, box) {
+  const rows = packRows(books, box.clientWidth - 24);
+  box.innerHTML = rows.map((r) => `<div class="srow">${r.map(spineHtml).join('')}</div>`).join('');
+}
+
+const coverTile = (b) =>
+  `<a class="ctile" href="#/book/${b.id}" title="${esc(b.title)}">${
+    b.cover ? `<img src="${b.cover}" alt="${esc(b.title)}">` : `<span>${esc(b.title)}</span>`
+  }</a>`;
+
 async function viewShelf() {
-  chrome({ title: 'Bokhylle', tab: 'shelf' });
+  chrome({ title: 'Bøker lest', tab: 'shelf' });
   const books = (await db.all('books'))
     .filter((b) => b.finishedAt || b.abandoned)
     .sort((a, b) => (b.finishedAt || b.startedAt).localeCompare(a.finishedAt || a.startedAt));
   if (!books.length) {
-    app.innerHTML = emptyState('Bokhyllen er tom', 'Bøker du er ferdig med havner her.');
+    app.innerHTML = emptyState('Ingen bøker lest ennå', 'Bøker du er ferdig med havner her.');
     return;
   }
-  let html = '';
-  let year = null;
-  for (const b of books) {
-    const y = new Date(b.finishedAt || b.startedAt).getFullYear();
-    if (y !== year) {
-      year = y;
-      html += `${year === y && html ? '</div>' : ''}<div class="yearhead">${y}</div><div class="list">`;
+  app.innerHTML = `<div class="seg">
+      <button type="button" data-v="shelf">Bokhylle</button>
+      <button type="button" data-v="covers">Omslag</button>
+    </div><div id="shelfbox"></div>`;
+  const box = $('#shelfbox');
+  const show = (mode) => {
+    localStorage.setItem('shelfView', mode);
+    app.querySelectorAll('.seg button').forEach((b) => b.classList.toggle('on', b.dataset.v === mode));
+    if (mode === 'covers') {
+      onResize = null;
+      box.className = 'covers';
+      box.innerHTML = books.map(coverTile).join('');
+      return;
     }
-    const p = perDay(b);
-    html += `<a class="card book" href="#/book/${b.id}">${cover(b)}
-      <div class="info"><div class="t">${esc(b.title)}</div><div class="muted">${esc(b.author)}</div>
-      <div class="muted small">${
-        b.finishedAt
-          ? `${readDays(b)} ${readDays(b) === 1 ? 'dag' : 'dager'}${p ? ` · ${num(p)} sider/dag` : ''}`
-          : `Avbrutt · side ${b.pagesRead ?? '?'}${b.pages ? ` av ${b.pages}` : ''}`
-      }</div></div>
-      <div class="badge">${b.rating ?? '–'}</div></a>`;
-  }
-  app.innerHTML = html + '</div>';
+    box.className = 'bookcase';
+    onResize = () => drawShelf(books, box);
+    drawShelf(books, box);
+    // ryggfarge fra omslaget, fylles inn etter hvert
+    for (const b of books) {
+      if (spineColors.has(b.id)) continue;
+      coverColor(b).then((c) => {
+        spineColors.set(b.id, c || fallbackColor(b.id));
+        box.querySelectorAll(`[data-id="${b.id}"]`).forEach((el) => {
+          el.style.background = spineColors.get(b.id).bg;
+          el.style.color = spineColors.get(b.id).fg;
+        });
+      });
+    }
+  };
+  app.querySelectorAll('.seg button').forEach((b) => (b.onclick = () => show(b.dataset.v)));
+  show(localStorage.getItem('shelfView') === 'covers' ? 'covers' : 'shelf');
 }
 
 /* ---------- Bokskjema (ny + rediger) ---------- */
@@ -383,7 +471,7 @@ async function viewBook(id) {
   const done = !!book.finishedAt;
   const stopped = !done && !!book.abandoned;
   const shelved = done || stopped;
-  chrome({ title: shelved ? 'Bokhylle' : 'På nattbordet', back: shelved ? '#/shelf' : '#/' });
+  chrome({ title: shelved ? 'Bøker lest' : 'På nattbordet', back: shelved ? '#/shelf' : '#/' });
   const quotes = (await db.quotesFor(id)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const days = readDays(book);
   const p = perDay(book);

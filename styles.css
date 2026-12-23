@@ -134,6 +134,46 @@ a.card { color: inherit; text-decoration: none; }
 .empty h2 { color: var(--ink); margin: 0 0 6px; }
 .yearhead { margin: 22px 0 8px; font-size: 0.95rem; color: var(--muted); font-weight: 600; letter-spacing: 0.04em; }
 
+/* Bøker lest: valg, bokhylle og omslag */
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+.seg button {
+  min-height: 46px; border-radius: 12px; border: 1.5px solid var(--accent); background: transparent;
+  color: var(--accent); font-weight: 600; font-size: 1rem; cursor: pointer;
+}
+.seg button.on { background: var(--accent); color: var(--accent-ink); }
+.covers { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
+.ctile {
+  display: block; aspect-ratio: 2 / 3; border-radius: 3px; overflow: hidden;
+  background: var(--accent-soft); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+.ctile img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ctile span {
+  display: grid; place-items: center; height: 100%; padding: 4px; overflow: hidden;
+  font-size: 0.62rem; font-weight: 600; text-align: center; color: var(--accent);
+}
+.bookcase {
+  padding: 14px 12px 0; border-radius: 10px; overflow: hidden;
+  background: linear-gradient(90deg, #5b3d2a, #6a4731 50%, #5b3d2a);
+  box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.45);
+}
+.srow {
+  display: flex; align-items: flex-end; gap: 2px; min-height: 178px; margin: 0 -12px; padding: 0 12px;
+  border-bottom: 14px solid #9a6a41; box-shadow: 0 7px 8px -4px rgba(0, 0, 0, 0.45);
+}
+.spine {
+  flex: none; position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  border-radius: 2px 2px 0 0; text-decoration: none;
+  box-shadow: inset 2px 0 0 rgba(255, 255, 255, 0.18), inset -3px 0 4px rgba(0, 0, 0, 0.28);
+}
+.spine::before, .spine::after { content: ''; position: absolute; left: 0; right: 0; height: 3px; background: rgba(255, 255, 255, 0.28); }
+.spine::before { top: 8px; }
+.spine::after { bottom: 8px; }
+.spine:active { filter: brightness(1.15); }
+.spine span {
+  writing-mode: vertical-rl; transform: rotate(180deg); max-height: 100%; padding: 14px 0;
+  font-size: 11px; font-weight: 600; line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
 /* Skjema */
 label { display: block; font-size: 0.88rem; color: var(--muted); font-weight: 600; }
 input, textarea, select {
