@@ -1,6 +1,6 @@
 import * as db from './db.js';
 import { extractBook, extractCover, transcribe, hasKey, DEFAULT_MODEL } from './ai.js';
-import { resizeImage, cropImage } from './img.js';
+import { resizeImage, cropImage, cropSpineImage } from './img.js';
 
 /* ---------- Hjelpere ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -166,8 +166,11 @@ const hash32 = (s) => {
 };
 const spineColors = new Map(); // bok-id -> { bg, fg }
 const fallbackColor = (id) => ({ bg: `hsl(${hash32(id) % 360} 35% 38%)`, fg: '#fff' });
-const spineW = (b) => Math.round(Math.min(46, Math.max(20, 14 + (b.pages || 220) / 10)));
 const spineH = (b) => 132 + (hash32(b.id + 'h') % 5) * 9;
+const spineW = (b) =>
+  b.spine && b.spineRatio
+    ? Math.round(Math.min(56, Math.max(16, spineH(b) * b.spineRatio)))
+    : Math.round(Math.min(46, Math.max(20, 14 + (b.pages || 220) / 10)));
 
 /** Finner en farge fra omslaget til ryggen (gjennomsnitt, vektet mot sterke farger). */
 function coverColor(b) {
@@ -198,6 +201,8 @@ function coverColor(b) {
 }
 
 const spineHtml = (b) => {
+  if (b.spine)
+    return `<a class="spine img" href="#/book/${b.id}" data-id="${b.id}" title="${esc(b.title)}" style="width:${spineW(b)}px;height:${spineH(b)}px"><img src="${b.spine}" alt="${esc(b.title)}"></a>`;
   const c = spineColors.get(b.id) || fallbackColor(b.id);
   return `<a class="spine" href="#/book/${b.id}" data-id="${b.id}" title="${esc(b.title)}" style="width:${spineW(b)}px;height:${spineH(b)}px;background:${c.bg};color:${c.fg}"><span>${esc(b.title)}</span></a>`;
 };
@@ -256,7 +261,7 @@ async function viewShelf() {
     drawShelf(books, box);
     // ryggfarge fra omslaget, fylles inn etter hvert
     for (const b of books) {
-      if (spineColors.has(b.id)) continue;
+      if (spineColors.has(b.id) || b.spine) continue;
       coverColor(b).then((c) => {
         spineColors.set(b.id, c || fallbackColor(b.id));
         box.querySelectorAll(`[data-id="${b.id}"]`).forEach((el) => {
@@ -308,17 +313,82 @@ function startedAtFor(dateStr, existingIso) {
 const SLOTS = [
   ['front', 'Forsiden'],
   ['back', 'Baksiden'],
-  ['info', 'Siden med utgivelsesår'],
+  ['info', 'Utgivelsesår'],
+  ['spine', 'Ryggen'],
 ];
+
+/** Lar deg dra en ramme rundt ryggen på et bilde. Gir {dataUrl, ratio} eller null hvis du avbryter. */
+async function cropSpine(file) {
+  const img = await resizeImage(file, 1400, 0.85);
+  return new Promise((resolve) => {
+    let rect = null;
+    let finished = false;
+    const finish = (v) => {
+      if (finished) return;
+      finished = true;
+      if (dlg.open) dlg.close();
+      resolve(v);
+    };
+    openDialog(`<h2>Ryggen på boken</h2>
+      <p class="small muted">Dra en ramme rundt ryggen.</p>
+      <div class="cropbox" id="cb"><img src="${img.dataUrl}" alt="" draggable="false"></div>
+      <div class="stack" style="margin-top:14px">
+        <button class="primary" id="cuse" type="button" disabled>Bruk utsnittet</button>
+        <button class="ghost" id="call" type="button">Bruk hele bildet</button>
+        <button class="link" id="ccancel" type="button">Avbryt</button>
+      </div>`);
+    dlg.addEventListener('close', () => finish(null), { once: true });
+    const box = $('#cb', dlg);
+    const sel = document.createElement('div');
+    sel.className = 'selbox';
+    sel.hidden = true;
+    box.appendChild(sel);
+    const pos = (e) => {
+      const b = box.getBoundingClientRect();
+      return { x: clamp((e.clientX - b.left) / b.width), y: clamp((e.clientY - b.top) / b.height) };
+    };
+    const norm = (a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) });
+    const paint = (r) => {
+      sel.hidden = !r;
+      if (r) Object.assign(sel.style, { left: r.x * 100 + '%', top: r.y * 100 + '%', width: r.w * 100 + '%', height: r.h * 100 + '%' });
+    };
+    let start = null;
+    box.addEventListener('pointerdown', (e) => {
+      box.setPointerCapture(e.pointerId);
+      start = pos(e);
+      paint({ x: start.x, y: start.y, w: 0, h: 0 });
+    });
+    box.addEventListener('pointermove', (e) => {
+      if (start) paint(norm(start, pos(e)));
+    });
+    const end = (e, commit) => {
+      if (!start) return;
+      const r = norm(start, pos(e));
+      start = null;
+      if (commit && r.w > 0.03 && r.h > 0.05) rect = r;
+      paint(rect);
+      $('#cuse', dlg).disabled = !rect;
+    };
+    box.addEventListener('pointerup', (e) => end(e, true));
+    box.addEventListener('pointercancel', (e) => end(e, false));
+    const done = async (r) => {
+      const out = await cropSpineImage(img.dataUrl, r);
+      finish({ dataUrl: out.dataUrl, ratio: out.width / out.height });
+    };
+    $('#cuse', dlg).onclick = () => done(rect);
+    $('#call', dlg).onclick = () => done({ x: 0, y: 0, w: 1, h: 1 });
+    $('#ccancel', dlg).onclick = () => finish(null);
+  });
+}
 
 async function viewNew(wishId) {
   chrome({ title: 'Ny bok', back: '#/' });
   const wish = wishId ? await db.get('wishes', wishId) : null;
-  const photos = { front: null, back: null, info: null };
+  const photos = { front: null, back: null, info: null, spine: null };
   let error = '';
 
   const step1 = () => {
-    const any = Object.values(photos).some(Boolean);
+    const any = ['front', 'back', 'info'].some((k) => photos[k]);
     app.innerHTML = `
       ${wish ? `<p class="notice">Fra ønskelisten: <b>${esc(wish.title)}</b></p>` : ''}
       <p>Ta bilde av boken, så fyller appen ut resten.</p>
@@ -328,6 +398,7 @@ async function viewNew(wishId) {
           ${photos[k] ? `<img src="${photos[k].dataUrl}" alt="">` : svg(P.camera)}
           <span class="cap">${i + 1}. ${l}</span></label>`
       ).join('')}</div>
+      <p class="small muted">Nr. 3 er siden inne i boken som viser utgivelsesår. Ryggen er valgfri og brukes i bokhylla.</p>
       ${error ? `<div class="notice err" style="margin-bottom:12px">${error}</div>` : ''}
       <div class="stack">
         <button class="primary" id="go" ${any ? '' : 'disabled'}>Les av bildene</button>
@@ -339,7 +410,10 @@ async function viewNew(wishId) {
         if (!file) return;
         error = '';
         try {
-          photos[inp.dataset.k] = await resizeImage(file);
+          if (inp.dataset.k === 'spine') {
+            const r = await cropSpine(file);
+            if (r) photos.spine = r;
+          } else photos[inp.dataset.k] = await resizeImage(file);
         } catch (e) {
           error = esc(e.message);
         }
@@ -407,6 +481,8 @@ async function viewNew(wishId) {
         rating: null,
         thoughts: '',
         cover: thumb,
+        spine: photos.spine?.dataUrl || null,
+        spineRatio: photos.spine?.ratio || null,
       };
       await db.put('books', book);
       if (wish) await db.del('wishes', wish.id);
@@ -514,7 +590,21 @@ async function viewBook(id) {
         : '<p class="muted">Ingen sitater ennå.</p>'
     }
     ${shelved ? `<div class="stack" style="margin-top:14px"><a class="ghost" href="#/quote/${id}">Legg til sitat</a></div>` : ''}
+    <div class="stack" style="margin-top:18px;text-align:center">
+      ${book.spine ? `<img src="${book.spine}" alt="Ryggen" style="height:110px;border-radius:3px;box-shadow:0 1px 4px rgba(0,0,0,.3)">` : ''}
+      <label class="ghost" id="spinebtn">${book.spine ? 'Bytt bilde av ryggen' : 'Ta bilde av ryggen'}
+        <input type="file" accept="image/*" capture="environment" hidden></label>
+    </div>
     <a class="link" href="#/edit/${id}" style="display:block;text-align:center;margin-top:20px">Rediger opplysninger</a>`;
+  $('#spinebtn input').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const r = await cropSpine(f);
+    if (!r) return;
+    await db.put('books', { ...book, spine: r.dataUrl, spineRatio: r.ratio });
+    toast('Ryggbildet er lagret');
+    viewBook(id);
+  };
 
   if (!shelved) $('#finish').onclick = () => finishDialog(book);
   app.querySelectorAll('[data-delq]').forEach(

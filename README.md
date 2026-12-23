@@ -6,6 +6,7 @@ Personlig app (PWA) for å registrere bøkene jeg leser. Ingen byggesteg, ingen 
 
 - **På nattbordet** – bøker du leser nå. Trykk **Ny bok**, ta bilde av forside, bakside og kolofonsiden. Claude leser av tittel, forfatter, språk, original tittel, originalspråk og utgivelsesår. Du sjekker, legger inn antall sider og hvor du fikk boken (Bibliotek/Kjøpt/Lånt/Gave).
 - **Sitater** – ta bilde av en side, dra fingeren over setningen, skriv egne tanker. Teksten skrives av i bakgrunnen.
+- **Ryggen** – ta bilde av ryggen når du registrerer boken, eller senere fra boksiden ("Ta bilde av ryggen"). Dra en ramme rundt ryggen; bildet roteres automatisk hvis boken lå flatt. Bøker med ryggbilde vises med den ekte ryggen i bokhylla.
 - **Ferdig** – gi karakter 1–10 og skriv tanker. Dato og klokkeslett lagres, og boken flyttes til **Bokhylle**.
 - **Ønsker** – lag en leseliste manuelt eller ved å ta bilde av boken.
 - **Innsikt** – statistikk: bøker, sider, sider/dag, dager/bok, karakterer, kilder, språk, oversatte bøker, forfattere og rekorder.
