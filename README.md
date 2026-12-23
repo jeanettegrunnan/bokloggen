@@ -30,9 +30,37 @@ Bilder leses av Claude via Anthropic API. Du trenger en API-nøkkel fra en egen 
 
 Modell kan byttes i innstillinger (Sonnet 5.6 som standard, Haiku 5.5 er rimeligere).
 
-## Data
+## Data og lagring
 
-Alt lagres lokalt i nettleseren (IndexedDB). Ta sikkerhetskopi under tannhjulet, spesielt før du bytter telefon eller rydder nettleserdata. Du kan også eksportere til CSV (Excel).
+Som standard lagres alt lokalt i nettleseren (IndexedDB). Du kan i stedet koble appen til et **privat GitHub-repo**, så ligger ingen bokdata på telefonen.
+
+### Koble til GitHub
+
+1. Opprett et **privat** repo (f.eks. `bokloggen-data`) med README. Ikke bruk app-repoet: det kan bli offentlig hvis appen hostes på GitHub Pages.
+2. GitHub → Settings → Developer settings → Fine-grained personal access tokens → Generate new token.
+   - Repository access: *Only select repositories* → velg repoet.
+   - Repository permissions → **Contents: Read and write**.
+   - Velg lengst mulig utløpsdato (maks ett år). Når tokenet utløper, må du lage et nytt og koble til igjen.
+3. I appen: tannhjulet → Lagring → lim inn `eier/repo` og tokenet → *Koble til GitHub*.
+4. Ligger det data på telefonen, tilbyr appen å flytte det til GitHub og slette det fra telefonen.
+
+Appen nekter å koble til offentlige repoer.
+
+### Hvordan det virker
+
+- Repoet får `books.json`, `wishes.json`, `quotes.json` (én post per linje, så git-historikken er lesbar) og `images/<id>.jpg` for sitatbilder.
+- Appen henter alt ved oppstart og holder det bare i minnet. Hver endring lagres som en commit via GitHub API. Det tar ca. ett sekund, og appen viser «Lagrer …».
+- Endrer du fra to enheter samtidig, henter appen siste versjon og legger endringen din oppå. Når du åpner appen igjen, hentes endringer fra andre enheter.
+- Appen krever nett i dette oppsettet. Token og repo-navn (og API-nøkkelen til AI) ligger i nettleseren på telefonen, ellers ingenting.
+- «Koble fra GitHub» lar dataene ligge i repoet.
+
+### Sikkerhetskopi og eksport
+
+Tannhjulet har sikkerhetskopi (JSON), gjenoppretting fra fil og eksport til CSV (Excel). Gjenoppretting skriver til den lagringen som er aktiv, så en importfil kan lastes rett inn i GitHub.
+
+### Teste synk lokalt
+
+`python tools/mock-github.py` starter en etterligning av GitHub-API-et på port 5174 (token `test-token`, repo `test/data`). Ingen ekte konto trengs.
 
 ## Filer
 
@@ -41,6 +69,9 @@ Alt lagres lokalt i nettleseren (IndexedDB). Ta sikkerhetskopi under tannhjulet,
 | `index.html`, `styles.css` | Skall og stil |
 | `app.js` | Alle sider og logikk |
 | `ai.js` | Kall til Anthropic API (leser bilder) |
-| `db.js` | Lagring i IndexedDB |
+| `db.js` | Lagringsfasade: velger lokal eller GitHub |
+| `store-local.js` | Lagring i IndexedDB |
+| `store-github.js` | Lagring i privat GitHub-repo |
+| `tools/mock-github.py` | Test-etterligning av GitHub-API-et |
 | `img.js` | Nedskalering og utklipp av bilder |
 | `sw.js`, `manifest.webmanifest` | Offline og installasjon |

@@ -1,74 +1,73 @@
-// Enkel IndexedDB-wrapper. Alt lagres lokalt på telefonen.
-const DB_NAME = 'bokloggen';
-const VERSION = 1;
-let dbp;
+// Lagringsfasade: appen snakker bare med denne filen.
+// Er GitHub koblet til (se innstillinger) lagres alt i et privat repo, ellers lokalt i nettleseren.
+import * as local from './store-local.js';
+import * as cloud from './store-github.js';
 
-function open() {
-  if (!dbp) {
-    dbp = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, VERSION);
-      req.onupgradeneeded = () => {
-        const d = req.result;
-        for (const s of ['books', 'wishes', 'quotes']) {
-          const store = d.createObjectStore(s, { keyPath: 'id' });
-          if (s === 'quotes') store.createIndex('bookId', 'bookId');
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-  }
-  return dbp;
-}
+const be = () => (cloud.configured() ? cloud : local);
 
-function run(storeName, mode, fn) {
-  return open().then(
-    (db) =>
-      new Promise((resolve, reject) => {
-        const t = db.transaction(storeName, mode);
-        const store = t.objectStore(storeName);
-        let out;
-        const r = fn(store);
-        if (r) r.onsuccess = () => (out = r.result);
-        t.oncomplete = () => resolve(out);
-        t.onerror = () => reject(t.error);
-        t.onabort = () => reject(t.error);
-      })
-  );
-}
-
-export const all = (s) => run(s, 'readonly', (st) => st.getAll());
-export const get = (s, id) => run(s, 'readonly', (st) => st.get(id));
-export const put = (s, v) => run(s, 'readwrite', (st) => st.put(v));
-export const del = (s, id) => run(s, 'readwrite', (st) => st.delete(id));
-export const quotesFor = (bookId) =>
-  run('quotes', 'readonly', (st) => st.index('bookId').getAll(bookId));
-
-export async function deleteBook(id) {
-  const qs = await quotesFor(id);
-  for (const q of qs) await del('quotes', q.id);
-  await del('books', id);
-}
-
-export const uid = () =>
-  globalThis.crypto?.randomUUID
-    ? crypto.randomUUID()
-    : Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-
-export async function exportAll() {
-  return {
-    app: 'bokloggen',
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    books: await all('books'),
-    wishes: await all('wishes'),
-    quotes: await all('quotes'),
-  };
-}
-
-export async function importAll(data) {
-  if (!data || data.app !== 'bokloggen') throw new Error('Filen ser ikke ut som en Bokloggen-sikkerhetskopi.');
-  for (const s of ['books', 'wishes', 'quotes']) {
-    for (const v of data[s] || []) await put(s, v);
+let busyCount = 0;
+let busyCb = () => {};
+export const onBusy = (cb) => (busyCb = cb);
+async function busy(fn) {
+  busyCount++;
+  busyCb(true);
+  try {
+    return await fn();
+  } finally {
+    busyCount--;
+    if (!busyCount) busyCb(false);
   }
 }
+
+export const mode = () => (cloud.configured() ? 'github' : 'local');
+export const cloudConfig = () => cloud.config();
+export const uid = local.uid;
+
+/** Må kalles og avventes ved oppstart: henter data fra GitHub hvis det er koblet til. */
+export const init = () => (cloud.configured() ? cloud.init() : Promise.resolve());
+/** Henter nye data fra GitHub. Returnerer true hvis noe er endret. */
+export const refresh = () => (cloud.configured() ? cloud.refresh() : Promise.resolve(false));
+
+export const all = (s) => be().all(s);
+export const get = (s, id) => be().get(s, id);
+export const quotesFor = (bookId) => be().quotesFor(bookId);
+export const put = (s, v) => busy(() => be().put(s, v));
+export const del = (s, id) => busy(() => be().del(s, id));
+export const deleteBook = (id) => busy(() => be().deleteBook(id));
+export const exportAll = () => busy(() => be().exportAll());
+export const importAll = (data, opts) =>
+  busy(async () => {
+    if (!data || data.app !== 'bokloggen')
+      throw new Error('Filen ser ikke ut som en Bokloggen-sikkerhetskopi.');
+    return be().importAll(data, opts);
+  });
+
+/* ---------- GitHub-tilkobling ---------- */
+export const localCounts = () => local.counts();
+
+/** Kobler til GitHub. Returnerer hva som eventuelt ligger lokalt og kan flyttes. */
+export function connect(repo, token, api) {
+  return busy(async () => {
+    await cloud.check(repo, token, api);
+    cloud.setConfig({ repo, token, ...(api ? { api } : {}) });
+    try {
+      await cloud.init();
+    } catch (e) {
+      cloud.clearConfig();
+      throw e;
+    }
+    const c = await local.counts();
+    return { local: c.books + c.wishes + c.quotes ? c : null };
+  });
+}
+
+/** Flytter alt som ligger på telefonen til GitHub og sletter det lokalt. */
+export function moveLocalToCloud() {
+  return busy(async () => {
+    const data = await local.exportAll();
+    await cloud.importAll(data, { keepExisting: true });
+    await local.clearAll();
+  });
+}
+
+export const disconnect = () => cloud.clearConfig();

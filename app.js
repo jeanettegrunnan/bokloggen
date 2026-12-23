@@ -72,7 +72,7 @@ function toast(msg) {
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
+  toastTimer = setTimeout(() => t.classList.remove('show'), msg.length > 60 ? 6000 : 2800);
 }
 
 const dlg = $('#dlg');
@@ -285,7 +285,7 @@ async function viewNew(wishId) {
   const form = async (pre, fromAi = false) => {
     let thumb = null;
     const frontSrc = photos.front || photos.back;
-    if (frontSrc) thumb = (await cropImage(frontSrc.dataUrl, { x: 0, y: 0, w: 1, h: 1 }, 360, 0.8)).dataUrl;
+    if (frontSrc) thumb = (await cropImage(frontSrc.dataUrl, { x: 0, y: 0, w: 1, h: 1 }, 240, 0.7)).dataUrl;
     const b = {
       title: pre.title || wish?.title || '',
       author: pre.author || wish?.author || '',
@@ -826,6 +826,39 @@ async function exportCsv() {
 async function viewSettings() {
   chrome({ title: 'Innstillinger', back: '#/' });
   const model = localStorage.getItem('model') || DEFAULT_MODEL;
+  const cloud = db.mode() === 'github';
+  const cfg = db.cloudConfig();
+  const lc = cloud ? await db.localCounts() : null;
+  const stillLocal = lc && lc.books + lc.wishes + lc.quotes > 0;
+  const lagring = cloud
+    ? `<h2>Lagring</h2>
+      <div class="notice">Dataene dine lagres i det private GitHub-repoet <b>${esc(cfg.repo)}</b>. Telefonen har ingen kopi av bøkene dine.</div>
+      <div class="stack" style="margin-top:12px">
+        ${
+          stillLocal
+            ? `<div class="notice err">Det ligger fortsatt ${describeCounts(lc)} på telefonen.</div>
+               <button class="ghost" id="mv" type="button">Flytt til GitHub og slett fra telefonen</button>`
+            : ''
+        }
+        <button class="link red" id="gdis" type="button">Koble fra GitHub</button>
+      </div>`
+    : `<h2>Lagring</h2>
+      <p class="small muted">Nå lagres alt på denne telefonen. Du kan i stedet lagre i et privat GitHub-repo, så ligger bøkene dine utenfor telefonen.</p>
+      <form class="stack" id="ghf" autocomplete="off">
+        <label>Repo (eier/navn)<input name="repo" placeholder="brukernavn/bokloggen-data" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
+        <label>Token<input type="password" name="token" placeholder="github_pat_…" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
+        <div id="ghmsg"></div>
+        <button class="primary" type="submit">Koble til GitHub</button>
+        <details class="small muted"><summary>Slik gjør du det</summary>
+          <ol>
+            <li>Opprett et <b>privat</b> repo på GitHub, med README.</li>
+            <li>GitHub → Settings → Developer settings → Fine-grained tokens → Generate new token.</li>
+            <li>Repository access: Only select repositories → velg repoet ditt.</li>
+            <li>Permissions → Repository permissions → <b>Contents: Read and write</b>.</li>
+            <li>Velg lengst mulig utløpsdato, og lim inn repo og token her.</li>
+          </ol>
+        </details>
+      </form>`;
   app.innerHTML = `
     <h2 style="margin-top:0">AI-lesing av bilder</h2>
     <form class="stack" id="kf" autocomplete="off">
@@ -838,8 +871,13 @@ async function viewSettings() {
       <button class="primary" type="submit">Lagre</button>
       ${hasKey() ? '<button class="link red" id="rmkey" type="button">Fjern lagret nøkkel</button>' : ''}
     </form>
+    ${lagring}
     <h2>Dine data</h2>
-    <p class="small muted">Alt ligger lagret på denne telefonen. Ta sikkerhetskopi av og til, spesielt før du bytter telefon.</p>
+    <p class="small muted">${
+      cloud
+        ? 'Last ned en kopi av alt som ligger i GitHub, eller legg inn en kopi (f.eks. fra Excel-importen).'
+        : 'Alt ligger lagret på denne telefonen. Ta sikkerhetskopi av og til, spesielt før du bytter telefon.'
+    }</p>
     <div class="stack">
       <button class="ghost" id="bk" type="button">Last ned sikkerhetskopi</button>
       <button class="ghost" id="rs" type="button">Gjenopprett fra fil</button>
@@ -878,9 +916,93 @@ async function viewSettings() {
     }
   };
   $('#csv').onclick = exportCsv;
+
+  const ghf = $('#ghf');
+  if (ghf)
+    ghf.onsubmit = async (e) => {
+      e.preventDefault();
+      const msg = $('#ghmsg');
+      msg.innerHTML = '';
+      try {
+        const r = await db.connect(ghf.repo.value.trim(), ghf.token.value.trim());
+        if (
+          r.local &&
+          confirm(`Det ligger ${describeCounts(r.local)} på telefonen. Flytte dem til GitHub og slette dem fra telefonen?`)
+        )
+          await db.moveLocalToCloud();
+        toast('Koblet til GitHub');
+        viewSettings();
+      } catch (err) {
+        msg.innerHTML = `<div class="notice err">${esc(err.message)}</div>`;
+      }
+    };
+  const mv = $('#mv');
+  if (mv)
+    mv.onclick = async () => {
+      if (!confirm('Flytte dataene fra telefonen til GitHub og slette dem fra telefonen?')) return;
+      await db.moveLocalToCloud();
+      toast('Flyttet til GitHub');
+      viewSettings();
+    };
+  const gdis = $('#gdis');
+  if (gdis)
+    gdis.onclick = () => {
+      if (!confirm('Koble fra GitHub? Dataene blir liggende i repoet, men appen viser ikke bøkene før du kobler til igjen.')) return;
+      db.disconnect();
+      toast('Koblet fra GitHub');
+      viewSettings();
+    };
 }
 
 /* ---------- Start ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 navigator.storage?.persist?.();
-route();
+
+const describeCounts = (c) => `${c.books} bøker, ${c.wishes} ønsker og ${c.quotes} sitater`;
+
+// Vis «Lagrer …» hvis en lagring tar mer enn et øyeblikk (blokkerer også dobbelttrykk).
+let busyTimer;
+db.onBusy((on) => {
+  clearTimeout(busyTimer);
+  if (on) busyTimer = setTimeout(() => ($('#busy').hidden = false), 200);
+  else $('#busy').hidden = true;
+});
+
+window.addEventListener('unhandledrejection', (e) => {
+  console.error(e.reason);
+  toast(e.reason?.message || 'Noe gikk galt');
+});
+
+// Når du kommer tilbake til appen: hent endringer gjort fra en annen enhet.
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || db.mode() !== 'github') return;
+  try {
+    if (!(await db.refresh())) return;
+    if (!dlg.open && /^#\/($|shelf|wishes|insights|book\/)/.test(location.hash)) route();
+  } catch {
+    /* ingen nett akkurat nå */
+  }
+});
+
+async function start() {
+  app.innerHTML = '<div class="center"><div class="spinner"></div><p>Henter bøkene dine …</p></div>';
+  try {
+    await db.init();
+  } catch (e) {
+    chrome({ title: 'Bokloggen' });
+    app.innerHTML = `<div class="notice err">${esc(e.message)}</div>
+      <div class="stack" style="margin-top:14px">
+        <button class="primary" id="retry" type="button">Prøv igjen</button>
+        <button class="link red" id="gdis2" type="button">Koble fra GitHub</button>
+      </div>`;
+    $('#retry').onclick = start;
+    $('#gdis2').onclick = () => {
+      if (!confirm('Koble fra GitHub? Dataene blir liggende i repoet.')) return;
+      db.disconnect();
+      start();
+    };
+    return;
+  }
+  route();
+}
+start();

@@ -1,12 +1,14 @@
 // Service worker: nettverk først, cache som reserve, slik at appen virker uten nett
 // og alltid henter ny versjon når du er online.
-const CACHE = 'bokloggen-v1';
+const CACHE = 'bokloggen-v2';
 const SHELL = [
   './',
   'index.html',
   'styles.css',
   'app.js',
   'db.js',
+  'store-local.js',
+  'store-github.js',
   'ai.js',
   'img.js',
   'manifest.webmanifest',
